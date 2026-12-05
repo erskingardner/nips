@@ -160,7 +160,7 @@ An account's entire key state — active Hot Signing Keys, cleanly retired Hot S
 
 - **`active`**: Currently authorized to sign new events. Classical (`schnorr-secp256k1`) Hot Signing Keys MUST include an `exp` timestamp (see [Expiry, Renewal, and History Verification](#expiry-renewal-and-history-verification)).
 - **`retired`** *(with `retired_at`)*: Cleanly retired old devices stay in the replaceable event so clients scrolling back into history can still locate old keys from one fetch. Because `created_at` is self-asserted, `retired` assumes the old device's private key was securely wiped; if compromise is ever suspected later, move the key to `revoked` or drop it.
-- **Compromised / revoked keys**: Explicitly marked `revoked` with a `revoked_at` timestamp so clients stop trusting them. A `revoked` key MUST remain in the key-state event and MUST NOT be dropped: the History Verification Rule needs each key's tenure to decide whether historical events predate its death, and a dropped key leaves that undecidable. `retired` keys MAY be garbage-collected only once they can no longer affect any live verification (e.g., beyond the longest OTS-relevant horizon).
+- **Compromised / revoked keys**: Explicitly marked `revoked` with a `revoked_at` timestamp so clients stop trusting them. A `revoked` key MUST remain in the key-state event and MUST NOT be dropped: the History Verification Rule needs each key's tenure to decide whether historical events predate its death, and a dropped key leaves that undecidable. `retired` keys MAY be garbage-collected only once they can no longer affect any live verification (e.g., beyond the longest OTS-relevant horizon). Retention cost is bounded but real: the event already carries a ~40 KB `rootsig` and each retained `ml-dsa-44` key adds ~1.8 KB, so a long-lived account crosses common relay size limits quickly (≈14 retained keys ≈ 64 KB, 50 ≈ 128 KB). Relays that enforce caps SHOULD advertise them, and the companion spec SHOULD define an archival escape hatch — pruning keys older than the OTS-relevant horizon into a content-addressed archive event the state links to — so retention never silently breaks publishing.
 - **Size math**: An `slh-dsa-sha2-256s` base event (root + ~39.7 KB base64 `rootsig` + `x-wing` Encryption Key) is ~42 KB. Each `schnorr-secp256k1` Hot Signing Key (32 B pk) adds only ~150 bytes — the root signature dominates completely: **3 devices ≈ 42.5 KB**, **30 devices ≈ 46.5 KB**, and **50 devices ≈ 49.5 KB** (~2.5% of a 2 MiB relay event limit). Opt-in `ml-dsa-44` Hot Signing Keys add ~1.8 KB base64 each (**3 devices ≈ 48 KB**, **30 devices ≈ 96 KB**).
 
 ### OpenTimestamps Anchoring
@@ -198,16 +198,16 @@ Because Nostr's `created_at` is self-asserted by the author:
 
 ## Signature Transcripts
 
-`pqsig` and `rootsig` tags sit inside the NIP-01 serialization whose hash is the event `id`, so neither signature can cover the event `id` directly (circularity). Both MUST instead sign a transcript defined as follows, and the companion wire spec MUST keep this rule identical for both:
+`pqsig` and `rootsig` tags sit inside the NIP-01 serialization whose hash is the event `id`, so neither signature can cover the event `id` directly (circularity). Both MUST instead sign a domain-separated transcript:
 
 ```text
-transcript = SHA-256(serialization([0, pubkey, created_at, kind,
-                 tags', content]))
+transcript = "nostr-pq-" ‖ purpose ‖ "-v1" ‖ 0x00 ‖ alg ‖ 0x00 ‖ key_id ‖ 0x00
+             ‖ SHA-256(serialization([0, pubkey, created_at, kind, tags', content]))
 ```
 
-where `tags'` is the event's tag array with every `pqsig` tag removed — or, for the key-state event, with the `rootsig` tag removed and the top-level `sig` field replaced by 64 zero bytes. The signature message is the algorithm's domain-separated encoding of `transcript` (pinned per algorithm in the companion). Verifiers recompute `tags'` exactly the same way; a signature over any other construction MUST be rejected.
+with `purpose` = `root` for `rootsig` and `hot` for `pqsig`; `alg` and `key_id` taken from the signing tag itself; and `tags'` the tag array with every `pqsig` tag removed (purpose `hot`) or the `rootsig` tag removed (purpose `root`) — nothing else changes. The top-level `sig` field is not part of the transcript at all: the NIP-01 serialization array has no `sig`, so no zeroing or substitution is needed and no second circularity arises. The prefix binds purpose, algorithm and key, so a `rootsig` can never verify as a `pqsig`, nor under a different algorithm or key. The signature message is the algorithm's domain-separated encoding of `transcript` (pinned per algorithm in the companion). Verifiers recompute the transcript exactly the same way; a signature over any other construction MUST be rejected.
 
-`key_id` is the first 8 bytes of `SHA-256("nostr-pq-key-id" ‖ alg ‖ pk)` (lowercase hex on the wire). A key-state event MUST be rejected if two `hot` entries share a `key_id`.
+`key_id` is the first 8 bytes of `SHA-256("nostr-pq-key-id" ‖ 0x00 ‖ alg ‖ 0x00 ‖ pk_raw_bytes)` (lowercase hex on the wire). It is a per-identity lookup hint, not a globally collision-resistant identifier: verification MUST always use the full public key from the key-state. A key-state event MUST be rejected if two `hot` entries share a `key_id`.
 
 ## Daily Events
 
